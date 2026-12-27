@@ -2,7 +2,7 @@
 // @name         ChatGPT Chat Exporter - Markdown
 // @author       dibstern & rashidazarang
 // @namespace    https://github.com/dibstern/tampermonkey-scripts
-// @version      0.7.8
+// @version      0.7.9
 // @description  Export ChatGPT conversations to Markdown format
 // @author       rashidazarang
 // @match        https://chat.openai.com/*
@@ -1527,6 +1527,102 @@
         return button;
     }
 
+    function makeExporterMovable(container, actions) {
+        const storageKey = 'chatgpt-exporter.layout.v1';
+        let saved;
+        try {
+            saved = JSON.parse(localStorage.getItem(storageKey));
+        } catch { /* Storage may be disabled or malformed. */ }
+
+        let right = Number.isFinite(saved?.right) ? saved.right : 12;
+        let top = Number.isFinite(saved?.top) ? saved.top : 80;
+        let minimised = saved?.minimised === true;
+
+        function saveLayout() {
+            try {
+                localStorage.setItem(storageKey, JSON.stringify({ right, top, minimised }));
+            } catch { /* Keep the controls usable without storage. */ }
+        }
+
+        const bar = document.createElement('div');
+        bar.style.cssText = 'display:flex; gap:3px';
+        const handle = document.createElement('button');
+        handle.type = 'button';
+        handle.textContent = '⠿ MD';
+        handle.title = 'Move Markdown exporter by dragging or using arrow keys';
+        handle.setAttribute('aria-label', handle.title);
+        handle.style.cssText = 'flex:1; cursor:grab; touch-action:none; user-select:none';
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.style.cssText = 'cursor:pointer; min-width:28px';
+        for (const control of [handle, toggle]) {
+            control.style.cssText += ';background:#374151; color:white; border:0; border-radius:5px; padding:4px 6px; font:600 13px/20px system-ui; white-space:nowrap';
+            bar.appendChild(control);
+        }
+        container.prepend(bar);
+
+        // Anchor the right edge so expanding near the screen edge stays predictable.
+        function place(x, y) {
+            const maxRight = document.documentElement.clientWidth - container.offsetWidth;
+            const maxTop = document.documentElement.clientHeight - container.offsetHeight;
+            right = Math.max(0, Math.min(x, maxRight));
+            top = Math.max(0, Math.min(y, maxTop));
+            container.style.right = right + 'px';
+            container.style.top = top + 'px';
+        }
+
+        function render() {
+            for (const action of actions) action.style.display = minimised ? 'none' : '';
+            toggle.textContent = minimised ? '+' : '−';
+            toggle.title = (minimised ? 'Expand' : 'Minimise') + ' Markdown exporter';
+            toggle.setAttribute('aria-label', toggle.title);
+            toggle.setAttribute('aria-expanded', String(!minimised));
+            place(right, top);
+        }
+        toggle.addEventListener('click', () => {
+            minimised = !minimised;
+            render();
+            saveLayout();
+        });
+
+        let drag;
+        handle.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !event.isPrimary || drag) return;
+            handle.setPointerCapture(event.pointerId);
+            drag = { id: event.pointerId, x: event.clientX, y: event.clientY, right, top };
+            handle.style.cursor = 'grabbing';
+        });
+        handle.addEventListener('pointermove', event => {
+            if (event.pointerId !== drag?.id) return;
+            place(drag.right + drag.x - event.clientX, drag.top + event.clientY - drag.y);
+        });
+        handle.addEventListener('lostpointercapture', event => {
+            if (event.pointerId !== drag?.id) return;
+            drag = null;
+            handle.style.cursor = 'grab';
+            saveLayout();
+        });
+        handle.addEventListener('keydown', event => {
+            const step = event.shiftKey ? 40 : 8;
+            switch (event.key) {
+                case 'ArrowLeft': place(right + step, top); break;
+                case 'ArrowRight': place(right - step, top); break;
+                case 'ArrowUp': place(right, top - step); break;
+                case 'ArrowDown': place(right, top + step); break;
+                default: return;
+            }
+            event.preventDefault();
+            saveLayout();
+        });
+        render();
+        const bounds = new ResizeObserver(() => {
+            if (!container.isConnected) bounds.disconnect();
+            else place(right, top);
+        });
+        bounds.observe(container);
+        return () => place(right, top);
+    }
+
     function addExportButtons() {
         if (document.querySelector('#chatgpt-export-markdown-actions')) return;
         if (!document.body) return;
@@ -1536,8 +1632,7 @@
 
         container.style.cssText = [
             'position: fixed',
-            'bottom: 12px',
-            'right: 12px',
+            'width: max-content',
             'display: flex',
             'flex-direction: column',
             'gap: 6px',
@@ -1564,17 +1659,18 @@
         container.appendChild(copyButton);
         container.appendChild(saveButton);
         document.body.appendChild(container);
+        return makeExporterMovable(container, [copyButton, saveButton]);
     }
 
     function installButtons() {
         const boot = () => {
-            addExportButtons();
-
             if (window.__chatExporterButtonObserver) return;
+            let reposition = addExportButtons();
+            window.addEventListener('resize', () => reposition?.());
 
             const observer = new MutationObserver(() => {
                 if (!document.querySelector('#chatgpt-export-markdown-actions')) {
-                    addExportButtons();
+                    reposition = addExportButtons();
                 }
             });
 
